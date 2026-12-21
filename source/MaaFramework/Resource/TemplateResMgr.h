@@ -1,7 +1,9 @@
 #pragma once
 
 #include <filesystem>
+#include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "Common/Conf.h"
 #include "MaaUtils/NoWarningCVMat.hpp"
@@ -24,6 +26,7 @@ public:
 private:
     std::vector<cv::Mat> load(const std::string& name);
 
+    std::mutex mutex_;
     std::vector<std::filesystem::path> roots_ = { "" }; // for filepath without prefix
 
     std::unordered_map<std::string, std::vector<cv::Mat>> image_cache_;

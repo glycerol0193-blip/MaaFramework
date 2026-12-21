@@ -1,6 +1,7 @@
 #include "TemplateResMgr.h"
 
 #include <set>
+#include <system_error>
 
 #include "MaaUtils/ImageIo.h"
 #include "MaaUtils/Logger.h"
@@ -11,7 +12,14 @@ bool TemplateResMgr::lazy_load(const std::filesystem::path& path)
 {
     LogFunc << VAR(path);
 
+    std::scoped_lock lock(mutex_);
     roots_.emplace_back(path);
+    // A matching path can replace a file or change a merged directory, even if the new image is broken.
+    std::erase_if(image_cache_, [&path](const auto& item) {
+        const auto rel = MAA_NS::path(item.first);
+        std::error_code ec;
+        return !rel.is_absolute() && std::filesystem::exists(path / rel, ec);
+    });
     return true;
 }
 
@@ -31,6 +39,7 @@ bool TemplateResMgr::load_file(const std::filesystem::path& path)
     }
 
     auto name = path_to_utf8_string(path.filename());
+    std::scoped_lock lock(mutex_);
     image_cache_[name] = { std::move(image) };
     return true;
 }
@@ -39,12 +48,14 @@ void TemplateResMgr::clear()
 {
     LogFunc;
 
+    std::scoped_lock lock(mutex_);
     roots_.clear();
     image_cache_.clear();
 }
 
 std::vector<cv::Mat> TemplateResMgr::get_image(const std::string& name)
 {
+    std::scoped_lock lock(mutex_);
     if (auto iter = image_cache_.find(name); iter != image_cache_.end()) {
         return iter->second;
     }
@@ -59,6 +70,7 @@ std::vector<cv::Mat> TemplateResMgr::get_image(const std::string& name)
 
 void TemplateResMgr::set_image(const std::string& name, const cv::Mat& image)
 {
+    std::scoped_lock lock(mutex_);
     image_cache_[name] = { image };
 }
 

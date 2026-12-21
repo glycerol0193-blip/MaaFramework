@@ -986,6 +986,10 @@ def _template_sizes(bundles: list[Path], template: str, screen: numpy.ndarray) -
     resource = Resource()
     for bundle in bundles:
         assert resource.post_bundle(bundle).wait().succeeded, f"load bundle failed: {bundle}"
+    return _loaded_template_sizes(resource, template, screen)
+
+
+def _loaded_template_sizes(resource: Resource, template: str, screen: numpy.ndarray) -> set:
     controller = MyController(screen)
     assert controller.post_connection().wait().succeeded
     tasker = Tasker()
@@ -1043,6 +1047,49 @@ def test_template_override_across_bundles():
 
         sizes = _template_sizes([base, override, broken], "D", screen)
         assert sizes == {(60, 60)}, f"broken file in directory should not fall back to earlier bundle: {sizes}"
+
+        # 回归 #653：先匹配再加载新目录时，只刷新新目录中存在的相对路径。
+        _write_png(override / "image" / "manual.png", pattern_b)
+        _write_png(override / "image" / "1.png", pattern_b)
+        _write_png(override / "image" / "D" / "3.png", _noise_pattern(4, 32))
+        for directory_only in (False, True):
+            resource = Resource()
+            assert resource.override_image("manual.png", pattern_c)
+            assert resource.override_image("virt:key", pattern_c)
+            assert resource.post_image(base / "image" / "D" / "1.png").wait().succeeded
+            assert resource.post_bundle(base).wait().succeeded
+            assert _loaded_template_sizes(resource, "manual.png", screen) == {(48, 48)}
+            assert _loaded_template_sizes(resource, "1.png", screen) == {(40, 40)}
+            assert _loaded_template_sizes(resource, "T.png", screen) == {(40, 40)}
+            assert _loaded_template_sizes(resource, "D", screen) == {(40, 40), (48, 48)}
+
+            job = resource.post_image(override / "image") if directory_only else resource.post_bundle(override)
+            assert job.wait().succeeded
+            assert _loaded_template_sizes(resource, "T.png", screen) == {(60, 60)}
+            assert _loaded_template_sizes(resource, "D", screen) == {(60, 60), (48, 48), (32, 32)}
+            assert _loaded_template_sizes(resource, "manual.png", screen) == {(60, 60)}
+            assert _loaded_template_sizes(resource, "1.png", screen) == {(60, 60)}
+            assert _loaded_template_sizes(resource, "virt:key", screen) == {(48, 48)}
+
+            job = resource.post_image(broken / "image") if directory_only else resource.post_bundle(broken)
+            assert job.wait().succeeded
+            assert _loaded_template_sizes(resource, "T.png", screen) == set()
+            assert _loaded_template_sizes(resource, "D", screen) == {(60, 60), (32, 32)}
+
+        # 改写磁盘上的图片，用尺寸区分命中旧缓存和重新读取。
+        cached = base / "image" / "cached.png"
+        _write_png(cached, pattern_a)
+        resource = Resource()
+        assert resource.post_image(base / "image").wait().succeeded
+        assert _loaded_template_sizes(resource, "cached.png", screen) == {(40, 40)}
+        absolute = str(cached.resolve())
+        assert _loaded_template_sizes(resource, absolute, screen) == {(40, 40)}
+        _write_png(cached, pattern_b)
+        assert resource.post_bundle(override).wait().succeeded
+        assert _loaded_template_sizes(resource, "cached.png", screen) == {(40, 40)}
+        assert resource.post_image(base / "image").wait().succeeded
+        assert _loaded_template_sizes(resource, "cached.png", screen) == {(60, 60)}
+        assert _loaded_template_sizes(resource, absolute, screen) == {(40, 40)}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
